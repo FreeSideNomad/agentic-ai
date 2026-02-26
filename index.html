@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agentic AI &amp; Commercial Banking</title>
+    <style>
+        :root {
+            --navy: #0a1628;
+            --dark-blue: #122240;
+            --accent: #3b82f6;
+            --accent-hover: #2563eb;
+            --text: #e2e8f0;
+            --text-muted: #94a3b8;
+            --card-bg: #1e293b;
+            --border: #334155;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--navy);
+            color: var(--text);
+            line-height: 1.6;
+        }
+
+        .container {
+            max-width: 960px;
+            margin: 0 auto;
+            padding: 0 24px;
+        }
+
+        /* Hero */
+        .hero {
+            text-align: center;
+            padding: 80px 24px 48px;
+            background: linear-gradient(180deg, var(--dark-blue) 0%, var(--navy) 100%);
+        }
+
+        .hero h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            margin-bottom: 16px;
+            background: linear-gradient(135deg, #60a5fa, #a78bfa);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .hero p {
+            font-size: 1.15rem;
+            color: var(--text-muted);
+            max-width: 640px;
+            margin: 0 auto;
+        }
+
+        /* Sections */
+        section {
+            padding: 48px 0;
+        }
+
+        section + section {
+            border-top: 1px solid var(--border);
+        }
+
+        .section-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 24px;
+            color: var(--text);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .section-title .icon {
+            font-size: 1.4rem;
+        }
+
+        /* Video */
+        .video-wrapper {
+            border-radius: 12px;
+            overflow: hidden;
+            background: #000;
+            box-shadow: 0 4px 24px rgba(0,0,0,0.4);
+        }
+
+        video {
+            width: 100%;
+            display: block;
+        }
+
+        /* Audio cards */
+        .audio-grid {
+            display: grid;
+            gap: 16px;
+        }
+
+        .audio-card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px 24px;
+        }
+
+        .audio-card h3 {
+            font-size: 1rem;
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+
+        .audio-card .subtitle {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            margin-bottom: 14px;
+        }
+
+        audio {
+            width: 100%;
+            height: 40px;
+            border-radius: 8px;
+        }
+
+        /* Presentation section */
+        .pptx-actions {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 14px 28px;
+            border-radius: 10px;
+            font-size: 1rem;
+            font-weight: 600;
+            text-decoration: none;
+            transition: all 0.2s;
+            cursor: pointer;
+            border: none;
+        }
+
+        .btn-primary {
+            background: var(--accent);
+            color: #fff;
+        }
+
+        .btn-primary:hover {
+            background: var(--accent-hover);
+            transform: translateY(-1px);
+            box-shadow: 0 4px 16px rgba(59,130,246,0.3);
+        }
+
+        .btn-outline {
+            background: transparent;
+            color: var(--accent);
+            border: 2px solid var(--accent);
+        }
+
+        .btn-outline:hover {
+            background: rgba(59,130,246,0.1);
+            transform: translateY(-1px);
+        }
+
+        /* Footer */
+        footer {
+            text-align: center;
+            padding: 32px 24px;
+            border-top: 1px solid var(--border);
+            color: var(--text-muted);
+            font-size: 0.85rem;
+        }
+
+        /* Responsive */
+        @media (max-width: 600px) {
+            .hero { padding: 48px 16px 32px; }
+            .hero h1 { font-size: 1.75rem; }
+            .pptx-actions { flex-direction: column; }
+            .btn { justify-content: center; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="hero">
+        <h1>Agentic AI &amp; the Future of Commercial Banking</h1>
+        <p>Leading the transformation: how agentic AI is reshaping commercial client banking from a supervised workforce perspective.</p>
+    </div>
+
+    <div class="container">
+
+        <!-- Presentation -->
+        <section>
+            <h2 class="section-title"><span class="icon">📊</span> Presentation</h2>
+            <div class="pptx-actions">
+                <a href="presentation.html" class="btn btn-primary">View Slides Online</a>
+                <a href="Leading_Agentic_Banking.pptx" download class="btn btn-outline">Download PPTX</a>
+            </div>
+        </section>
+
+        <!-- Video -->
+        <section>
+            <h2 class="section-title"><span class="icon">🎬</span> Video Overview</h2>
+            <div class="video-wrapper">
+                <video controls preload="metadata" poster="">
+                    <source src="Agentic_AI_%26_Banking_s_Future.mp4" type="video/mp4">
+                    Your browser does not support the video element.
+                </video>
+            </div>
+        </section>
+
+        <!-- Audio Podcasts -->
+        <section>
+            <h2 class="section-title"><span class="icon">🎧</span> Audio Deep Dives</h2>
+            <p style="color: var(--text-muted); margin-bottom: 20px; font-size: 0.95rem;">
+                AI-generated podcast-style discussions exploring key themes from the presentation.
+            </p>
+            <div class="audio-grid">
+                <div class="audio-card">
+                    <h3>Agentic AI Reinvents Commercial Banking</h3>
+                    <div class="subtitle">How agentic AI transforms workflows across the commercial banking lifecycle</div>
+                    <audio controls preload="metadata">
+                        <source src="Agentic_AI_Reinvents_Commercial_Banking.m4a" type="audio/mp4">
+                    </audio>
+                </div>
+                <div class="audio-card">
+                    <h3>Commercial Banking's Leadership Crisis</h3>
+                    <div class="subtitle">Why agentic AI success is a leadership challenge, not a technology project</div>
+                    <audio controls preload="metadata">
+                        <source src="Agentic_AI_Is_Commercial_Banking%27s_Leadership_Crisis.m4a" type="audio/mp4">
+                    </audio>
+                </div>
+                <div class="audio-card">
+                    <h3>Commercial Banking's Workforce</h3>
+                    <div class="subtitle">The shift from tools to a supervised AI workforce in banking operations</div>
+                    <audio controls preload="metadata">
+                        <source src="Agentic_AI_Is_Commercial_Banking%27s_Workforce.m4a" type="audio/mp4">
+                    </audio>
+                </div>
+            </div>
+        </section>
+
+    </div>
+
+    <footer>
+        <p>Leading Agentic Banking &mdash; An Executive Briefing</p>
+    </footer>
+
+</body>
+</html>

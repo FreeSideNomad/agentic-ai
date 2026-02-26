@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Presentation — Leading Agentic Banking</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0a1628;
+            color: #e2e8f0;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 24px;
+            background: #1e293b;
+            border-bottom: 1px solid #334155;
+            flex-shrink: 0;
+        }
+
+        .toolbar a {
+            color: #3b82f6;
+            text-decoration: none;
+            font-size: 0.9rem;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .toolbar a:hover { text-decoration: underline; }
+
+        .toolbar h1 {
+            font-size: 1rem;
+            font-weight: 600;
+            color: #e2e8f0;
+        }
+
+        .toolbar .actions {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+        }
+
+        .btn-sm {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            text-decoration: none;
+            background: #3b82f6;
+            color: #fff;
+            transition: background 0.2s;
+        }
+
+        .btn-sm:hover { background: #2563eb; }
+
+        .viewer {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            background: #0f172a;
+        }
+
+        .viewer iframe {
+            width: 100%;
+            height: 100%;
+            max-width: 1200px;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            background: #fff;
+        }
+
+        .fallback {
+            text-align: center;
+            padding: 48px 24px;
+            display: none;
+        }
+
+        .fallback p {
+            color: #94a3b8;
+            margin-bottom: 16px;
+        }
+
+        @media (max-width: 600px) {
+            .toolbar { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
+            .toolbar h1 { font-size: 0.9rem; order: -1; width: 100%; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="toolbar">
+        <a href="index.html">← Back</a>
+        <h1>Leading Agentic Banking</h1>
+        <div class="actions">
+            <a href="Leading_Agentic_Banking.pptx" download class="btn-sm">Download PPTX</a>
+        </div>
+    </div>
+
+    <div class="viewer" id="viewer">
+        <iframe
+            id="pptx-frame"
+            src=""
+            frameborder="0"
+            allowfullscreen>
+        </iframe>
+    </div>
+
+    <div class="fallback" id="fallback">
+        <p>The online viewer could not load the presentation.</p>
+        <a href="Leading_Agentic_Banking.pptx" download class="btn-sm">Download PPTX Instead</a>
+    </div>
+
+    <script>
+        // Build the Office Online viewer URL dynamically from the current host
+        const pptxPath = 'Leading_Agentic_Banking.pptx';
+        const baseUrl = window.location.href.replace(/\/[^/]*$/, '/');
+        const pptxUrl = baseUrl + pptxPath;
+        const viewerUrl = 'https://view.officeapps.live.com/op/embed.aspx?src=' + encodeURIComponent(pptxUrl);
+
+        const frame = document.getElementById('pptx-frame');
+        const viewer = document.getElementById('viewer');
+        const fallback = document.getElementById('fallback');
+
+        frame.src = viewerUrl;
+
+        // Show fallback if iframe fails to load after timeout
+        let loaded = false;
+        frame.addEventListener('load', () => { loaded = true; });
+        setTimeout(() => {
+            if (!loaded) {
+                viewer.style.display = 'none';
+                fallback.style.display = 'block';
+            }
+        }, 15000);
+    </script>
+
+</body>
+</html>
