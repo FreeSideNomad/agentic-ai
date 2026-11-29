@@ -1,6 +1,8 @@
 # 01 — Discovery and Research Report
 
-Status: **Draft for review** · Phase 0 · Research date: 2026-11-28
+Status: **Draft for review (rev 2)** · Phase 0 · Research date: 2026-11-28
+
+> **Rev 2 note:** after review round 1 (see `00-decisions-log.md`) the recommendation changed in three places: the installed CLI is driven directly instead of via the Agent SDK (§2), TTS must be GPL-free (§4a), and activation is continuous listening with a spoken commit phrase. Sections below are the original research; §4a is new.
 
 Legend: **[V]** verified from a primary source (URL given) · **[R]** reported by a third party or vendor self-benchmark · **[A]** assumption / inference · **[?]** unverified, must be checked on the target Mac.
 
@@ -97,6 +99,24 @@ Sources: CLI reference <https://code.claude.com/docs/en/cli-reference>, headless
 **Licensing gate:** espeak-ng (GPL-3.0) is dynamically used by Kokoro's English G2P. For a personal, non-distributed internal tool this is usually acceptable, but it is a corporate policy decision → **Question Q3**.
 
 ---
+
+## 4a. GPL-free TTS verification (added rev 2)
+
+Dependency declarations checked on GitHub/PyPI (2026-11-28):
+
+| Engine | Text frontend | GPL in dependency tree | Weights / voices | Speed control |
+|---|---|---|---|---|
+| Kyutai Pocket TTS | SentencePiece, no G2P | **None** (torch, sentencepiece, tokenizers, scipy…) | CC-BY-4.0 (gated click-through); voices vary: CC0 / CC-BY **usable**, *expresso/ears* (incl. built-ins "cosette", "jean") **CC-BY-NC — excluded** | none found |
+| mlx-audio (base + `tts` extra) | — | **None** in base; only Kokoro (misaki/espeak, lazy) and KittenTTS models pull GPL | per model | per model |
+| Qwen3-TTS 0.6B | BPE tokenizer | **None** | Apache-2.0 | mlx-audio: speed ≠ 1.0 leaves fast path |
+| Marvis 250M | CSM tokenizer | **None** | Apache-2.0 | none found |
+| Kokoro-82M | misaki | **Yes by default** (`misaki[en]` → phonemizer-fork, espeakng-loader); **avoidable**: `kokoro --no-deps` + `misaki` without extras + spacy/num2words, `G2P(fallback=None)` → OOV words dropped (needs lexicon) | Apache-2.0 | yes |
+| KittenTTS | phonemizer + espeak | **Yes (hard dependency)** | mixed / custom | — |
+| Supertonic | characters | None, but **repo archived**; OpenRAIL-M | — | — |
+
+Sources: <https://raw.githubusercontent.com/kyutai-labs/pocket-tts/main/pyproject.toml>, <https://huggingface.co/kyutai/tts-voices>, <https://raw.githubusercontent.com/Blaizzy/mlx-audio/main/pyproject.toml>, <https://raw.githubusercontent.com/QwenLM/Qwen3-TTS/main/pyproject.toml>, <https://raw.githubusercontent.com/hexgrad/misaki/main/pyproject.toml>, <https://github.com/hexgrad/misaki/blob/main/misaki/en.py>.
+
+USB speakerphone hardware mute on macOS: **unresolved** — HID Telephony mute usage may be readable via IOHIDManager [A]; a community report says Jabra Speak 410 mute does not sync with Zoom on macOS [R]. Test on the actual device when used.
 
 ## 5. Audio I/O, echo and barge-in
 

@@ -1,6 +1,6 @@
 # 03 — Phased Implementation Plan
 
-Status: **Proposed — awaiting approval. No implementation has started.**
+Status: **Proposed (rev 2, after review round 1) — awaiting approval. No implementation has started.** See `00-decisions-log.md`.
 
 Effort estimates are focused engineering days assisted by Claude Code, assuming dependencies are approved without delay. Every phase ends with a demo + report and an explicit go/no-go.
 
@@ -11,10 +11,10 @@ Effort estimates are focused engineering days assisted by Claude Code, assuming 
 | Gate | Before | What needs approval |
 |---|---|---|
 | G0 | Phase 1 | Design + plan (this document set); answers to Q1–Q6 |
-| G1 | Phase 1 install | Python toolchain; PyPI packages: `mlx`, `parakeet-mlx`, `mlx-whisper`, `onnxruntime`, `kokoro-onnx`, `sounddevice`, `numpy`, (`mlx-audio` for challengers); GPL espeak-ng via `espeakng-loader`; Homebrew `ffmpeg` (optional) |
-| G2 | Phase 1 models | One-time downloads from Hugging Face (pinned revisions): Parakeet TDT 0.6B v2 (CC-BY-4.0), Whisper large-v3-turbo MLX (MIT), Kokoro-82M ONNX + voices (Apache-2.0), Silero VAD ONNX (MIT), challengers (Pocket TTS, Qwen3-TTS) |
-| G3 | Phase 2 | `claude-agent-sdk`; confirmation that SDK use with the corporate auth mode is permitted; `textual` |
-| G4 | Phase 4 | Any wake-word model; Xcode/Swift helper; barge-in on speakers |
+| G1 | Phase 1 install | Python 3.12 toolchain (`uv`); PyPI packages (all GPL-free, audited with `pip-licenses`): `mlx`, `parakeet-mlx`, `mlx-whisper`, `onnxruntime`, `sounddevice`, `numpy`, `mlx-audio`, `pocket-tts` (+PyTorch), `kokoro` (`--no-deps`), `misaki` (no extras), `spacy`, `num2words`. **Not** `kokoro-onnx`, `espeakng-loader`, `phonemizer*`, Homebrew `ffmpeg` |
+| G2 | Phase 1 models | One-time downloads from Hugging Face (pinned revisions): Parakeet TDT 0.6B v2 (CC-BY-4.0), Whisper large-v3-turbo MLX (MIT), Silero VAD ONNX (MIT), Kokoro-82M + voices (Apache-2.0), `en_core_web_sm` (MIT), Pocket TTS (CC-BY-4.0, click-through; **CC0/CC-BY voices only**), Qwen3-TTS 0.6B (Apache-2.0), Marvis (Apache-2.0) |
+| G3 | Phase 2 | `textual`, `mcp` (stdio permission server). **No Agent SDK** — the installed `claude` CLI is driven directly (ADR-002 rev 2) |
+| G4 | Phase 4 | Xcode/Swift helper (VPIO AEC for speakers); speakerphone full-duplex profile |
 
 ---
 
@@ -23,7 +23,8 @@ Effort estimates are focused engineering days assisted by Claude Code, assuming 
 - [x] Research: Claude Code CLI/SDK semantics, STT, TTS, AEC, wake word, existing OSS (`01-discovery-and-research.md`).
 - [x] Proposed architecture + ADRs (`02-architecture.md`).
 - [ ] **Run `voice/discovery/mac-discovery.sh` on the Mac** and review output together.
-- [ ] Resolve Q1–Q6; update ADRs; freeze Phase 1 scope.
+- [x] Review round 1: decisions D1–D7 recorded, ADRs revised.
+- [ ] Confirm Beats model/connection (O2); approve this plan (G0).
 
 Effort: 0.5–1 day remaining (mostly waiting on discovery and decisions).
 
@@ -31,23 +32,28 @@ Effort: 0.5–1 day remaining (mostly waiting on discovery and decisions).
 
 ## Phase 1 — Audio proof of concept and bake-off (no agent)
 
-**Scope:** `claude-voice bench` and `claude-voice echo` commands. Built-in mic/speakers, device selection, push-to-talk in terminal, local STT and TTS, measurements.
+**Scope:** `claude-voice bench` and `claude-voice listen` (no agent). Built-in mic in, Beats out, device selection, continuous listening with Silero VAD segmentation, live draft, "send it" commit detection (prints the committed text instead of sending it), local controls, local STT and TTS, measurements.
 
 Deliverables:
 1. Project skeleton (`voice/`), `pyproject.toml` with **pinned** versions + lockfile, model manifest (`models.toml`: repo, revision, SHA256, licence).
 2. `scripts/fetch-models.sh` (explicit, one-time, after G2) → `~/Library/Application Support/claude-voice/models`.
-3. `AudioInput`/`AudioOutput` (sounddevice), `SpeechToText` (Parakeet, Whisper), `TextToSpeech` (Kokoro, challengers, `say`), Silero VAD trim — each in a worker process.
+3. `AudioInput`/`AudioOutput` (sounddevice), `Segmenter` (Silero VAD), `SpeechToText` (Parakeet, Whisper), `TextToSpeech` (Kokoro GPL-free, Pocket TTS, Qwen3-TTS, Marvis, `say`) — each in a worker process. Licence audit (`pip-licenses`) passes with zero GPL/AGPL.
 4. **Recognition corpus**: ~60 scripted utterances (≥ 20 required) — acronyms (gRPC, OAuth, SQS, JWT), identifiers (`useEffect`, `payment_service.py`, `kubectl get pods -n prod`), filenames, numbers, natural commands — recorded by the user (audio kept only locally, in a user-chosen folder, deletable).
 5. Bench harness: WER (normalised) + case-sensitive WER + **jargon-term recall**, with/without vocabulary hints; latency end-of-speech→final text (p50/p95, warm/cold); RAM/CPU/GPU (`powermetrics` optional).
 6. TTS bake-off: same 15 technical response sentences on ≥ 2 voices per engine; time-to-first-audio p50/p95; user scores clarity/naturalness/pronunciation (1–5).
 7. Offline test: Wi-Fi off, `HF_HUB_OFFLINE=1`, both STT and TTS still work; `nettop` shows no egress.
+8. **Commit-phrase test:** 50 prompts ending in "send it" (false-reject rate), 30 min of natural speech / office audio / a podcast without the phrase (false-accept count), 30 utterances containing "send it" mid-sentence (must not commit).
+9. **Control test:** each local control ×10 while TTS is playing on headphones; stop-talking latency (speech end → audio stops).
+10. Kokoro OOV test: the 15 technical sentences with and without the lexicon pre-pass (dropped-word count).
 
 Acceptance:
 - STT: proposed threshold (to be confirmed with data) **WER ≤ 8 % and jargon recall ≥ 90 %** on the user's corpus; p95 ≤ 2 s warm.
-- TTS: p95 ≤ 1 s to first audio warm; user picks a primary voice.
+- TTS: p95 ≤ 1 s to first audio warm; zero dropped words on technical sentences (with lexicon); user picks a primary voice.
+- Commit phrase: false-reject ≤ 5 %, **zero** false accepts in 30 min non-phrase audio, zero mid-sentence commits.
+- "Stop talking": p95 ≤ 1.5 s from end of utterance to silence.
 - Report with numbers; ADR-004 updated with winners.
 
-Effort: 4–6 days.
+Effort: 5–7 days.
 
 ---
 
@@ -56,11 +62,12 @@ Effort: 4–6 days.
 **Scope:** `claude-voice` TUI driving a voice-owned Claude Code session.
 
 Deliverables:
-1. `AgentAdapter` on Claude Agent SDK, `cli_path` = installed CLI; session open/resume by project; session registry (ids only).
+0. **Day-1 spike** against the installed CLI version: stream-json multi-turn on one process; `--permission-prompt-tool` input schema and response; SIGINT behaviour mid-turn; `--resume` after process restart. Record fixtures for contract tests. Go/no-go on ADR-002.
+1. `AgentAdapter` over the installed `claude` CLI (stream-json child process, env passed through unchanged, CLI version range check); session open/resume by project; session registry (ids only).
 2. Textual UI: transcript/detail pane, status bar (mic / agent / speech), text input with edit-before-send, approval modal.
-3. `canUseTool` bridge → keyboard approval; spoken "approval needed" alert.
+3. Permission bridge: stdio MCP server (`mcp__voice__approve`) ↔ Unix socket ↔ keyboard approval modal; spoken "approval needed" alert.
 4. Intent router (local controls), narration policy v1 (ack + final spoken summary), sanitiser + pronunciation lexicon.
-5. Task lifecycle: start / complete / fail announcements; cancel via `interrupt()` with receipt reporting; stop-speech.
+5. Task lifecycle: start / complete / fail announcements; confirmed cancel via SIGINT with observed-outcome reporting; stop-speech.
 6. Error handling: missing model, mic denied, device unplugged, CLI not found / wrong version, auth expired, network failure, process crash → actionable messages; resume same session after crash.
 
 Acceptance (from brief §8):
@@ -69,7 +76,7 @@ Acceptance (from brief §8):
 - Cancellation: stop playback without cancelling; cancel a running task and verify actual state.
 - Privacy: mic released on mute/exit (verified by macOS mic indicator); no transcripts in app logs.
 
-Effort: 6–9 days.
+Effort: 6–9 days (incl. 1-day spike).
 
 ---
 
@@ -79,7 +86,7 @@ Deliverables:
 1. Rate-limited progress milestones from tool events; stale-message supersession; local "what are you working on" answer.
 2. Sentence-buffered streaming TTS (speak first sentence of summary as soon as complete).
 3. External audio devices: USB headsets / speakerphones, hot-plug handling, per-device profile (device-AEC flag).
-4. Echo test: 20+ responses played on speakers in half-duplex mode — 0 interpreted as commands.
+4. Echo test: 20+ responses on headphones (full duplex) and on laptop speakers (controls-only-during-playback profile) — 0 interpreted as commands or draft text.
 5. Long-running task test (≥ 30 s safe task, e.g. run the test suite) with responsive controls.
 6. Performance report: warm/cold latency, p50/p95, memory and CPU/GPU over a 30-minute session.
 
@@ -89,13 +96,13 @@ Effort: 5–7 days.
 
 ## Phase 4 — Optional hands-free (only after privacy & false-trigger tests)
 
-Options, each separately approved:
-- Barge-in with headphones (VAD on during playback).
-- Barge-in on speakers via Swift VPIO helper or WebRTC APM; validated echo test.
-- Automatic end-of-utterance (Silero / smart-turn) in toggle mode.
-- Opt-in wake word with a licence-clean model (custom-trained openWakeWord or microWakeWord), false-accept test over ≥ 8 h of office audio.
-- Global hotkey / menu-bar indicator (if Input Monitoring approved).
+(Continuous listening, end-of-turn by spoken phrase and barge-in on headphones moved into Phases 1–3 per D2/D5.) Options, each separately approved:
+- USB speakerphone profile: device AEC validation, full duplex, hardware-mute detection (HID telephony) where possible.
+- Barge-in on laptop speakers via Swift VPIO helper or WebRTC APM; validated echo test.
+- Semantic end-of-turn (smart-turn model) as an alternative to the commit phrase.
+- Menu-bar mic/agent indicator.
 - Multiple concurrent sessions with explicit routing (F15).
+- Multilingual STT (Parakeet v3 / Whisper).
 
 Effort: 5–12 days depending on selection.
 
@@ -105,7 +112,7 @@ Effort: 5–12 days depending on selection.
 
 | Level | Approach |
 |---|---|
-| Unit | Intent router grammar, narration policy (supersession, rate limits), sanitiser (secrets, Markdown, paths), state machines — pure Python, `pytest` |
+| Unit | Intent router grammar, commit-phrase detector, echo guard, narration policy (supersession, rate limits), sanitiser (secrets, Markdown, paths, commit phrase), state machines — pure Python, `pytest` |
 | Contract | Fake `AgentAdapter` replaying recorded stream-json fixtures (success, error, permission, interrupt receipt); fake STT/TTS engines |
 | Integration | Real CLI against a scratch git repo in a temp dir, safe tasks only, default permission mode |
 | Audio | Recorded corpus WER/latency regression; TTS first-audio latency; offline/egress check |
@@ -123,7 +130,8 @@ cd voice
 uv venv --python 3.12 && uv sync --frozen         # pinned lockfile
 ./scripts/fetch-models.sh                           # one-time, after G2
 export HF_HUB_OFFLINE=1
-uv run claude-voice doctor                          # checks mic permission, devices, models, CLI path/version, auth status (no secrets)
+uv run claude-voice doctor                          # mic permission, devices, models, CLI path/version, `claude` auth works (no secrets printed)
+uv run pip-licenses --fail-on 'GPL;AGPL'           # licence gate
 uv run claude-voice bench                           # Phase 1
 uv run claude-voice --project ~/src/payment-service # Phase 2+
 ```
@@ -146,8 +154,8 @@ No system settings, launch agents, shell profiles or Claude Code settings are mo
 | Phase | Estimate |
 |---|---|
 | 0 remaining | 0.5–1 d |
-| 1 | 4–6 d |
+| 1 | 5–7 d |
 | 2 | 6–9 d |
 | 3 | 5–7 d |
 | 4 (optional) | 5–12 d |
-| **MVP (0–2)** | **~11–16 d** |
+| **MVP (0–2)** | **~12–17 d** |

@@ -1,8 +1,8 @@
 # 02 — Proposed Architecture and Decision Records
 
-Status: **Proposed — awaiting review** · Depends on: `01-discovery-and-research.md`
+Status: **Proposed (rev 2, after review round 1) — awaiting approval** · Depends on: `00-decisions-log.md`, `01-discovery-and-research.md`
 
-Items tagged **[A]** are assumptions pending Mac discovery or user decisions (see §9).
+Items tagged **[A]** are assumptions pending Mac discovery; **[?]** must be verified in a spike.
 
 ---
 
@@ -10,13 +10,14 @@ Items tagged **[A]** are assumptions pending Mac discovery or user decisions (se
 
 A single-user, local, **Python asyncio** application ("voice driver") that:
 
-1. **Owns a headless Claude Code session** through the **Claude Agent SDK (Python)**, configured with `cli_path` pointing at the **corporate-installed `claude` binary** so authentication, model routing, managed settings and permission rules are exactly those of the existing CLI.
-2. Captures audio **only while push-to-talk is held/toggled**, transcribes it locally (Parakeet TDT v2 or Whisper turbo, decided by bake-off), and submits it as a user turn.
-3. Converts agent events into **curated speech** (acknowledgement, throttled milestones, final spoken summary) synthesised locally (Kokoro or challenger), while the full detail goes to a **terminal UI** (Textual).
-4. Surfaces every permission request in the UI via SDK `canUseTool`, **approved only by keyboard**, never by voice in the MVP.
-5. Treats local controls (stop talking, cancel, status, mute) as **local intents** that never reach the agent.
+1. **Owns a headless Claude Code session** by running the **corporate-installed `claude` CLI** as a long-lived child process in stream-json mode. Authentication (the existing `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`), model routing, managed settings and permission rules stay exactly those of the installed CLI. The voice app never reads, stores or logs the token (D1).
+2. **Listens continuously while running and not muted** (D2). Silero VAD splits speech into segments, which are transcribed locally (Parakeet TDT v2 or Whisper turbo, picked by bake-off). They build up into a **visible draft**, and the draft is sent to Claude **only when it ends with the commit phrase "send it"** (D3).
+3. Acts on **local controls immediately**: "stop talking", "mute", "status" and "repeat". "Cancel task" needs confirmation (D4). Local controls never reach the agent.
+4. Turns agent events into **curated speech**: an acknowledgement, throttled milestones, and a final spoken summary. Speech is synthesised locally with a **GPL-free** engine (D6). Full detail goes to a terminal UI (Textual).
+5. Surfaces every permission request in the UI, where it can be **approved only by keyboard**.
+6. Assumes **headphones** (Beats) for output and the **Mac built-in mic** for input (D5). There is no acoustic echo path, so "stop talking" can interrupt playback. An echo guard is still kept for later speaker or speakerphone use.
 
-No inbound network listeners, no admin rights, no new credential storage, no cloud speech fallback.
+There are no network listeners, no admin rights, no new credential storage and no cloud speech fallback.
 
 ---
 
@@ -26,56 +27,61 @@ No inbound network listeners, no admin rights, no new credential storage, no clo
 flowchart LR
   subgraph UI[Terminal UI - Textual]
     TX[Transcript and detail pane]
-    ST[Status bar: mic / agent / speech]
-    IN[Text input and edit-before-send]
+    ST[Status bar: LISTENING/MUTED, agent, speech]
+    DR[Live draft - editable, Enter = send]
     AP[Approval dialog]
   end
 
   subgraph Core[Orchestrator - asyncio]
     EB[(Event bus - bounded queues)]
-    IR[Intent router: local controls vs agent prompt]
+    IR[Intent router: control fast path / draft / commit phrase]
     AS[Agent state machine]
     SS[Speech state machine]
-    NP[Narration policy: ack, milestones, summary]
+    NP[Narration policy]
+    EG[Echo guard]
   end
 
   subgraph Audio[Audio subsystem]
-    CAP[Capture - sounddevice] --> VAD[Silero VAD trim]
+    CAP[Capture - built-in mic, sounddevice] --> VAD[Silero VAD segmenter]
     VAD --> STT[STT engine - worker process]
-    TTS[TTS engine - worker process] --> PLY[Playback - sounddevice]
-    LEX[Pronunciation lexicon + text sanitiser] --> TTS
+    TTS[TTS engine - worker process] --> PLY[Playback - Beats, sounddevice]
+    LEX[Sanitiser + pronunciation lexicon] --> TTS
   end
 
   subgraph Claude[Claude adapter]
-    SDK[Agent SDK ClaudeSDKClient] --> CLI[(installed claude CLI)]
-    PERM[canUseTool bridge]
+    PROC[claude -p stream-json child process]
+    PMCP[permission MCP server - stdio child of CLI]
   end
 
-  PTT[Push-to-talk key] --> CAP
-  STT --> EB
-  EB --> IR --> AS
-  AS <--> SDK
-  SDK --> EB
-  PERM <--> AP
+  STT --> EG --> IR
+  IR --> AS
+  AS <-->|NDJSON stdin/stdout, SIGINT| PROC
+  PROC --> EB
+  PROC <-->|stdio| PMCP
+  PMCP <-->|Unix socket 0600, user-private dir| AP
   EB --> NP --> LEX
   SS <--> PLY
   EB <--> UI
-  CLI -->|existing approved path| ANTH[(Org-approved Claude backend)]
+  PROC -->|existing approved path| ANTH[(Corporate Claude backend)]
 ```
 
-Only the CLI talks to the network, via its existing approved path. Audio, STT, TTS and the UI are offline.
+Only the CLI uses the network, through its existing approved path. Audio, STT, TTS and the UI work offline.
 
 ---
 
 ## 3. Interfaces (replaceable components)
 
 ```python
-# Sketch only — finalised in Phase 1/2.
+# Sketch only. Finalised in Phase 1/2.
 
 class AudioInput(Protocol):
     async def start(self, device: DeviceId | None) -> None: ...       # opens mic stream
-    async def stop(self) -> AudioClip: ...                             # closes stream, releases mic
+    async def stop(self) -> None: ...                                  # closes stream, releases mic (mute)
+    def frames(self) -> AsyncIterator[np.ndarray]: ...                 # 16 kHz mono, 30 ms frames
     def list_devices(self) -> list[Device]: ...
+
+class Segmenter(Protocol):                                             # Silero VAD
+    def segments(self, frames: AsyncIterator[np.ndarray]) -> AsyncIterator[SpeechSegment]: ...
 
 class AudioOutput(Protocol):
     async def play(self, pcm: AsyncIterator[np.ndarray], sr: int, utterance_id: str) -> PlaybackResult: ...
@@ -85,59 +91,66 @@ class AudioOutput(Protocol):
 class SpeechToText(Protocol):
     name: str; model_revision: str
     async def warm_up(self) -> None: ...
-    async def transcribe(self, clip: AudioClip, hints: VocabHints) -> Transcript: ...  # text, confidence, timings
+    async def transcribe(self, seg: SpeechSegment, hints: VocabHints) -> Transcript: ...
 
 class TextToSpeech(Protocol):
     name: str; voices: list[Voice]
     async def warm_up(self) -> None: ...
-    def synthesize(self, text: str, voice: str, speed: float) -> AsyncIterator[np.ndarray]: ...  # sentence chunks
+    def synthesize(self, text: str, voice: str, speed: float) -> AsyncIterator[np.ndarray]: ...
 
 class AgentAdapter(Protocol):
     async def open(self, project_dir: Path, session: SessionRef | None) -> SessionInfo: ...
     async def send(self, prompt: str) -> TurnId: ...
-    async def interrupt(self) -> InterruptReceipt: ...                  # accurate outcome
+    async def interrupt(self) -> InterruptOutcome: ...                  # accurate outcome
     def events(self) -> AsyncIterator[AgentEvent]: ...
     async def close(self) -> None: ...
 
 class ApprovalChannel(Protocol):
-    async def request(self, req: PermissionRequest) -> PermissionDecision: ...  # UI keyboard only (MVP)
+    async def request(self, req: PermissionRequest) -> PermissionDecision: ...  # keyboard only
 ```
 
-Engines run in **separate worker processes** (multiprocessing / subprocess with a small IPC) so a model load, MLX kernel or crash cannot block the event loop or the UI. Implementations planned:
+Engines run in **separate worker processes**. A model load, an MLX kernel or a crash then cannot block the event loop or the UI.
 
 | Interface | Primary | Alternates / fallback |
 |---|---|---|
-| SpeechToText | `parakeet-mlx` (TDT 0.6B v2) | `mlx-whisper` (large-v3-turbo, `initial_prompt`); Apple SpeechTranscriber via tiny Swift CLI (if macOS 26) |
-| TextToSpeech | `kokoro-onnx` (Kokoro-82M) | Kyutai Pocket TTS; Qwen3-TTS (mlx-audio); macOS `say`/AVSpeech (**fallback, local**) |
-| AudioInput/Output | `sounddevice` | Swift VPIO helper (Phase 4) |
-| AgentAdapter | `claude-agent-sdk` (Python), `cli_path` = installed CLI | Raw `claude -p` stream-json subprocess adapter (if SDK blocked by policy) |
+| SpeechToText | `parakeet-mlx` (TDT 0.6B v2) | `mlx-whisper` (large-v3-turbo, `initial_prompt`); Apple SpeechTranscriber via a small Swift CLI (if macOS 26) |
+| TextToSpeech | **Bake-off, all GPL-free:** Kokoro-82M (GPL-free install, §5.7) · Kyutai Pocket TTS (CC0/CC-BY voices only) · Qwen3-TTS 0.6B (mlx-audio) · Marvis (mlx-audio) | macOS `say` / AVSpeech (**local fallback**) |
+| Segmenter | Silero VAD ONNX (`onnxruntime`) | energy-based baseline |
+| AudioInput/Output | `sounddevice` | Swift VPIO helper (only for speakers later) |
+| AgentAdapter | **Installed `claude` CLI**, `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages` | Agent SDK, only if the company approves it later |
 | ApprovalChannel | Textual dialog, keyboard | — |
-
-The raw-CLI adapter is a deliberate **contingency**: if the SDK cannot be approved, the same contract is implementable over `claude -p --input-format stream-json --output-format stream-json` with `--permission-prompt-tool` (a local stdio MCP server spawned by the CLI — no network listener) and SIGINT / `interrupt` control requests.
 
 ---
 
 ## 4. State and event model
 
-Independent, concurrently running state machines; the orchestrator composes them. No single global state.
+Several state machines run independently and concurrently; the orchestrator composes them. There is no single global state.
 
-### 4.1 Microphone / input
+### 4.1 Listening and draft
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Muted
-  Muted --> Idle: unmute
-  Idle --> Recording: PTT down (mic opened)
-  Recording --> Transcribing: PTT up (mic closed)
-  Recording --> Idle: cancel recording (Esc)
-  Transcribing --> Review: transcript ready
-  Review --> Idle: sent / discarded
-  Idle --> Muted: mute
-  Recording --> Muted: mute (mic closed immediately)
+  [*] --> Muted: app start (until user confirms "start listening")
+  Muted --> Listening: unmute (key m / UI button)
+  Listening --> Muted: mute (key m, or voice "mute") - mic stream closed
+  state Listening {
+    [*] --> Idle
+    Idle --> Hearing: VAD speech onset
+    Hearing --> Transcribing: VAD end of segment (~600 ms silence)
+    Transcribing --> Idle: control intent -> executed immediately
+    Transcribing --> Drafting: text appended to draft
+    Drafting --> Hearing: more speech
+    Drafting --> Committed: segment ends with "send it"
+    Drafting --> Idle: "scratch that" / Esc / draft timeout
+    Committed --> Idle: draft submitted to agent
+  }
 ```
 
-- **Review** step: optional (configurable) "confirm before send" — transcript appears in the editable input box; Enter sends, Esc discards. Default: auto-send for agent prompts, *always* confirm when STT confidence is low.
-- Speech playback is **paused (ducked to silence)** when PTT goes down → half-duplex: mic is never open while TTS is audible (F09).
+- **Start-up:** the app starts **Muted** and shows a one-line disclosure ("Local listening. Nothing is sent to Claude until you say 'send it'"). One key or button press starts listening. After that, mute and unmute are one keypress (`m`). This keeps the brief's "microphone off until explicitly activated" while honouring D2. **[Option:** a `--listen` flag can start in Listening.**]**
+- **Commit detection:** after normalisation (lower-case, punctuation removed), the last segment must **end with** the phrase "send it", and the segment must be followed by VAD silence. The phrase is removed and the remaining draft is submitted. A draft that contains only "send it" submits whatever was there before, or does nothing if the draft is empty.
+- **Draft:** segments without the phrase are only **shown** in the draft box, which the user can edit by keyboard (Enter sends as well). The draft is discarded after an idle timeout (default 120 s), on "scratch that", or with Esc. It is never persisted.
+- **Low confidence:** if STT confidence is low or the draft contains a likely mis-hear (§5.1), commit becomes "Confirm send? (Enter / 'yes')" instead of sending.
+- **Mute** closes the input stream, so macOS's orange mic indicator goes off. Voice "mute" works; unmute needs a keypress, because the mic is closed.
 
 ### 4.2 Agent
 
@@ -146,14 +159,16 @@ stateDiagram-v2
   [*] --> NoSession
   NoSession --> Ready: open/resume session (explicit)
   Ready --> Running: prompt submitted
-  Running --> AwaitingApproval: canUseTool called
+  Running --> AwaitingApproval: permission tool called
   AwaitingApproval --> Running: allow / deny (keyboard)
-  Running --> Cancelling: cancel requested
-  Cancelling --> Ready: interrupt receipt + result
+  Running --> ConfirmCancel: "cancel task"
+  ConfirmCancel --> Cancelling: "yes" / key y
+  ConfirmCancel --> Running: "no" / timeout 10 s
+  Cancelling --> Ready: turn ended (result / aborted)
   Running --> Ready: result success
   Running --> Error: result error / process exit
-  Error --> Ready: recovered (resume same session id)
-  Error --> NoSession: unrecoverable (auth expired etc.)
+  Error --> Ready: recovered (respawn CLI with --resume same id)
+  Error --> NoSession: unrecoverable (token expired, CLI missing)
 ```
 
 ### 4.3 Speech output
@@ -162,71 +177,96 @@ stateDiagram-v2
 
 | Priority | Kind | Supersession rule |
 |---|---|---|
-| P0 | Errors, approval-needed alert, cancellation outcome | Pre-empts everything |
+| P0 | Errors, approval-needed alert, cancel confirmation and its outcome | Pre-empts everything |
 | P1 | Final turn summary | Drops all queued P2 for the same turn |
-| P2 | Progress milestones | Coalesced; max one queued; dropped if stale (> N s) or superseded |
-| P3 | Acknowledgements ("On it — reviewing the payment service") | Dropped if a P1 for the same turn is ready |
+| P2 | Progress milestones | Coalesced; at most one queued; dropped if stale or superseded |
+| P3 | Acknowledgements | Dropped if a P1 for the same turn is ready |
 
-Bounded queue (default 4). "Stop talking" clears current + queued speech **only**; agent unaffected (F07).
+The queue is bounded (default 4). "Stop talking" clears the current and queued speech **only**; the agent is unaffected. Listening continues during playback (headphones). A new draft does not interrupt speech; only control intents do.
 
 ### 4.4 Event types (internal bus)
 
-`PTTPressed, PTTReleased, TranscriptReady, LocalIntent(kind), PromptSubmitted, AgentInit(session_id, cwd, model), AgentTextDelta, AgentToolStart(name, summary), AgentToolEnd, AgentSubagent*, PermissionRequested, PermissionResolved, AgentResult(status, cost, duration), InterruptReceipt, SpeechQueued/Started/Finished/Cancelled, DeviceChanged, EngineError, StatusQuery`.
+`SegmentStarted, SegmentEnded, TranscriptReady(seg, text, conf), EchoSuppressed, LocalIntent(kind), DraftUpdated, DraftCommitted, DraftDiscarded, PromptSubmitted, AgentInit(session_id, cwd, model), AgentTextDelta, AgentToolStart(name, summary), AgentToolEnd, AgentSubagent*, PermissionRequested, PermissionResolved, AgentResult(status, duration), TurnAborted, SpeechQueued/Started/Finished/Cancelled, MicMuted/Unmuted, DeviceChanged, EngineError, StatusQuery`.
 
 ---
 
 ## 5. Key behaviours
 
-### 5.1 Intent routing (local controls never reach the agent)
+### 5.1 Intent routing
 
-A **strict local grammar** matched against the *whole* transcript (after normalisation), plus keyboard equivalents:
+Each transcribed segment is checked in this order:
+
+1. **Echo guard** (§5.6): drop the segment if it matches recently spoken TTS text.
+2. **Control fast path.** The *whole* segment must match a strict grammar; it executes immediately and is never added to the draft:
 
 | Utterance (examples) | Key | Action |
 |---|---|---|
-| "stop talking", "quiet", "shut up" | `s` | Stop playback (agent continues) |
-| "cancel task", "abort task" | `Ctrl-C` ×2 / `x` + confirm | `interrupt()`; speak *actual* receipt outcome |
-| "what are you working on", "status" | `?` | Answered **locally** from agent state (last tool, elapsed, last milestone) — never invents progress |
-| "mute" / "unmute" | `m` | Close mic / allow PTT |
+| "stop talking", "quiet", "stop" | `s` | Stop playback (agent continues) |
+| "mute", "stop listening" | `m` | Close mic |
+| "status", "what are you working on" | `?` | Answered **locally** from agent state (current tool category, elapsed time, last milestone); never invents progress |
 | "repeat that" | `r` | Replay last summary |
+| "scratch that", "clear draft" | `Esc` | Discard draft |
+| "cancel task" | `x` | → ConfirmCancel: "Cancel the running task? Say yes or press y." |
+| "yes" / "no" | `y`/`n` | Only meaningful in ConfirmCancel. **Never** answers a permission request |
 
-Anything not matching exactly is an agent prompt. Ambiguous near-matches ("cancel the… hmm") go to **Review** rather than being executed. Cancellation always shows a confirmation prompt in the UI by default (configurable) to avoid destructive misrecognition.
+3. **Commit phrase**: append the text to the draft; if the segment ends with "send it", commit.
+4. Otherwise, append to the draft.
 
-### 5.2 Narration policy (F06, F14)
+A near-match ("cancel the… hmm") does not execute; it goes to the draft as text. Agent prompts are passed to the CLI as JSON message data and are never interpolated into a shell.
 
-- **Acknowledgement** — generated locally from a template on `PromptSubmitted` ("Okay, working on it."), spoken in < 1 s without waiting for Claude.
-- **Milestones** — derived from tool events, *rate-limited* (≥ 20 s apart, configurable) and *categorised* ("Reading files in payment-service", "Running tests", "Delegating to a sub-agent"). Never reads tool inputs/outputs verbatim. Silence is preferred to noise.
-- **Final summary** — the session is started with an appended system prompt asking Claude to end each turn with a short `<spoken_summary>…</spoken_summary>` (≤ 2 sentences, no code, no secrets). If absent, a local **sanitiser** produces one: strip Markdown, code blocks, paths longer than N chars, URLs, tokens matching secret patterns; take the first 2 sentences. Full output stays in the UI.
-- **Text sanitiser + lexicon** — always run before TTS: expands acronyms, pronounces identifiers ("snake_case" → "snake case"), never voices strings matching secret/credential patterns.
+### 5.2 Narration policy
 
-### 5.3 Permissions (F08)
+- **Acknowledgement:** generated locally from a template on `PromptSubmitted` ("Okay, working on it."), spoken within 1 s.
+- **Milestones:** derived from tool events, *rate-limited* (at least 20 s apart, configurable) and *categorised* ("Reading files", "Running tests", "Delegating to a sub-agent"). Tool inputs and outputs are never read verbatim.
+- **Final summary:** the session is started with `--append-system-prompt`, asking Claude to end each turn with `<spoken_summary>…</spoken_summary>` (at most 2 sentences, no code, no secrets). If that is missing, a local **sanitiser** builds one by stripping Markdown, code, URLs, long paths and secret-like tokens, then taking the first 2 sentences.
+- **Sanitiser + lexicon:** run on everything before TTS. The lexicon matters even more with GPL-free engines (§5.7).
 
-- `canUseTool` → `PermissionRequested` → UI modal showing **tool name, full input (scrollable), cwd, session**. Spoken alert: "Approval needed: Bash command. Check the screen." — **the command itself is not read aloud** (shared-office disclosure risk).
-- Decision **only by keyboard** in the focused TUI: `y` allow once, `n` deny (optional message), no "always allow" in MVP (configurable later only via Claude's own settings files, not by this tool).
-- Voice input while awaiting approval is **never** interpreted as approval.
-- Timeout → deny with message (configurable, default: wait indefinitely, reminder every 2 min).
-- The tool never sets `bypassPermissions`, `acceptEdits` or `dontAsk`; it starts sessions in the user's configured default mode. Managed policy always wins (verified).
+### 5.3 Permissions
 
-### 5.4 Sessions and working directory (F13)
+- The CLI is launched with `--permission-prompt-tool mcp__voice__approve` and an `--mcp-config` that registers a **tiny stdio MCP server shipped with the app**. The CLI spawns it as its own child.
+- That server forwards each request over a **Unix domain socket** (mode 0600, in a user-private directory) to the orchestrator and waits for the decision. This is local IPC with no TCP listener.
+- The UI modal shows the **tool name, full input, cwd and session**. A spoken alert says "Approval needed. Check the screen."; the command itself is not read aloud.
+- Decisions are **keyboard only**: `y` allows once, `n` denies (with an optional message). There is no "always allow". Voice input is never interpreted as approval.
+- The return contract is `{"behavior":"allow","updatedInput":…}` or `{"behavior":"deny","message":…}` as a single text block (verified). The exact input schema is **[?]** and is verified in the Phase 2 spike against the installed CLI version.
+- The app never passes `--permission-mode` values that loosen control (`bypassPermissions`, `acceptEdits`, `dontAsk`, `auto`) and never `--dangerously-skip-permissions`. Managed policy always wins (verified).
+- **Fallback if the prompt-tool route misbehaves:** a `PermissionRequest` hook command that uses the same socket.
 
-- Session = (project_dir, Claude session_id). Explicit `open <dir>` / picker over recent voice sessions. The driver **never changes cwd silently**; the UI always shows project dir + session id/name.
-- "Continue where we left off" → resume the **last session for the current project** if unambiguous; otherwise list candidates and ask.
-- Resuming a session previously used in the interactive TUI is allowed **only after a warning** that the TUI must not be running on it concurrently (verified risk of transcript corruption); offer `--fork-session` instead.
-- Persistence: a small JSON file mapping project → recent session ids/names (no transcript content). Transcripts are Claude Code's own (`~/.claude/projects`, governed by existing `cleanupPeriodDays`).
+### 5.4 Sessions and working directory
 
-### 5.5 Cancellation (F07)
+- A session is the pair (project_dir, Claude session_id). The CLI child is spawned with `cwd=project_dir`. A new session uses `--session-id <uuid>` generated by the app; an existing one uses `--resume <id>`. The UI always shows the directory and session.
+- "Continue where we left off" resumes the **last voice session for the current project** if that is unambiguous; otherwise the app lists candidates and asks.
+- Resuming a session that was used in the interactive TUI happens only after a warning that the TUI must not be running on it at the same time; `--fork-session` is offered as the alternative.
+- The registry (`~/.config/claude-voice/sessions.json`) holds IDs and names only. Transcripts stay in Claude Code's own store (`~/.claude/projects`, existing retention).
 
-- *Stop speech*: local, immediate (< 100 ms), agent untouched.
-- *Cancel task*: `interrupt()` → await `InterruptReceipt` and the turn's `result` → speak and display what actually happened ("Cancelled. The test run was stopped; 2 files had already been edited."). Derived from receipt + last tool events, not assumed.
-- *Cancel recording*: Esc while recording; nothing sent.
+### 5.5 Cancellation
 
-### 5.6 Echo strategy (F09, F11)
+- **Stop speech:** local and immediate (target < 100 ms); the agent is untouched.
+- **Cancel task:** confirm first. Then **SIGINT** to the CLI child, which the docs say ends the turn. The app waits for the turn to end (`result`, or messages marked `aborted`), then speaks and displays what actually happened, for example "Cancelled. The test run was stopped; two files had already been edited." That report comes from the observed events, not assumptions. **[?] Spike:** check that SIGINT on a long-lived stream-json process ends the turn rather than the process. If it ends the process, respawn with `--resume <id>` and report it. The `interrupt` control request is a second option, if its use by non-SDK clients proves stable.
+- **Discard draft:** "scratch that" or Esc; nothing is sent.
 
-| Mode | Phase | Mechanism |
+### 5.6 Echo strategy
+
+| Mode | Mechanism |
+|---|---|
+| **Headphones (default, D5)** | No acoustic path, so full-duplex listening is allowed. The **echo guard** is still on: a segment whose normalised text is ≥ 80 % similar to TTS text spoken in the last 10 s is dropped. That catches open-back leakage and loud volume. |
+| Laptop speakers / USB speakerphone (later) | While TTS plays, only the **control fast path** is accepted ("stop talking"); draft input is ignored until playback ends. A speakerphone's own AEC is relied on. Full duplex is enabled per device only after the 20-response echo test passes. |
+| Speakers with software AEC (optional, Phase 4) | Swift VPIO helper or WebRTC APM. |
+
+Because of the commit phrase, even an echo that got through could not start an agent turn on its own: it would also have to end with "send it", which the assistant's summaries are told never to say (enforced by the sanitiser).
+
+**Bluetooth note (D5):** if the Beats microphone is selected, macOS switches the headset to the Bluetooth hands-free profile. That gives narrowband audio both ways and noticeably worse STT and TTS quality. The app therefore defaults to **built-in mic for input and Beats for output**, and warns if a Bluetooth headset mic is chosen.
+
+### 5.7 GPL-free TTS (D6)
+
+| Candidate | GPL-free how | Watch-outs |
 |---|---|---|
-| Half-duplex PTT (default) | 1–3 | Mic opened only on PTT; playback paused while PTT held. Echo cannot become input. |
-| Headphones barge-in | 4 | VAD on mic during playback; stop playback on speech onset |
-| Speakers barge-in | 4 (optional) | Swift VPIO helper (built-in mic+speakers) or WebRTC APM; validated by the 20-response echo test |
-| USB speakerphone | 3–4 | Device-provided AEC; software AEC disabled |
+| **Kokoro-82M** | Install `kokoro --no-deps` and `misaki` without extras; add num2words, spacy and `en_core_web_sm` (MIT) by hand; run `G2P(fallback=None)` | Out-of-vocabulary words are **silently dropped**, and those are exactly the technical terms. Our lexicon must pre-expand unknown tokens (spell out acronyms, split identifiers). misaki 0.9.4 requires Python < 3.13. The unreleased misaki main adds an Apache-licensed neural G2P fallback, to watch for. The mlx-audio Kokoro NaN bug on M3 needs re-testing. |
+| **Kyutai Pocket TTS** | SentencePiece; no G2P; no GPL in its dependencies | Uses PyTorch; HF click-through gating; **only CC0/CC-BY voices**. The built-in "cosette"/"jean" voices are CC-BY-NC and **excluded**. No speed control found, so speed would come from time-stretching at playback. |
+| **Qwen3-TTS 0.6B** (mlx-audio) | BPE tokenizer; Apache-2.0 | Larger (~0.9B); speed ≠ 1.0 leaves the fast path |
+| **Marvis 250M** (mlx-audio) | CSM tokenizer; Apache-2.0 | No speed control; less proven |
+| macOS `say` / AVSpeech | system | Baseline and fallback |
+
+Excluded: `kokoro-onnx`, default `kokoro`/`misaki[en]`, KittenTTS, Piper, Zonos, NeuTTS (espeak/phonemizer); Supertonic (archived, OpenRAIL-M); F5/Spark (non-commercial); Homebrew `ffmpeg` (GPL build), avoided by passing PCM arrays to the STT engines directly.
 
 ---
 
@@ -234,79 +274,93 @@ Anything not matching exactly is an agent prompt. Ambiguous near-matches ("cance
 
 | Data | Origin | Destination | Persistence | Controls |
 |---|---|---|---|---|
-| Raw audio | Mic (only while PTT) | STT worker (memory) | **None** by default; optional debug capture to a user-chosen dir, off by default, never auto-enabled | Mic closed on PTT release, mute, shutdown, crash (OS releases on process exit) |
-| Transcript | STT | UI, Claude CLI (approved path) | In-memory UI buffer; Claude's own session JSONL (existing policy) | Never interpolated into shell; passed as SDK message data |
-| Agent output | Claude CLI | UI; sanitised summary → TTS | In-memory; Claude's own JSONL | Treated as untrusted; sanitiser + secret-pattern filter before speech |
-| Permission request | CLI | UI | In-memory | Keyboard approval only |
-| Models | HF / PyPI (approved, one-time) | `~/Library/Application Support/claude-voice/models` | Pinned revisions + SHA256 | `HF_HUB_OFFLINE=1` at runtime; egress test |
-| Config | User | `~/.config/claude-voice/config.toml` | Yes | No secrets stored |
-| Logs | App | `~/Library/Logs/claude-voice/` | Rotated, metrics only (latencies, states, errors); **no transcripts, no tool payloads** by default | Configurable retention |
+| Raw audio | Built-in mic, while listening | VAD + STT workers (memory) | **None**; ring buffer of the current segment only | Mic closed on mute, shutdown and crash; app starts muted |
+| Ambient transcripts (anything said near the mic) | STT | Draft box only | Memory only; discarded on timeout | **Not sent anywhere unless "send it" is spoken** (or Enter pressed) |
+| Committed prompt | Draft | CLI stdin (JSON) → approved Claude path | Claude's own session JSONL | Never shell-interpolated |
+| Agent output | CLI stdout | UI; sanitised summary → TTS | Memory; Claude's own JSONL | Untrusted; sanitiser + secret filter before speech |
+| Permission request | CLI → MCP stdio child → Unix socket | UI | Memory | Keyboard approval only; socket 0600 in user-private dir |
+| OAuth token | Environment (existing) | Inherited by CLI child | Not touched | App never reads, logs or copies it; env is passed through unchanged |
+| Models | HF / PyPI (approved, one time) | `~/Library/Application Support/claude-voice/models` | Pinned revisions + SHA256 | `HF_HUB_OFFLINE=1` at runtime; egress test |
+| Logs | App | `~/Library/Logs/claude-voice/` | Metrics only (latencies, states, errors); **no transcripts or payloads** | Rotation and retention configurable |
 
-Threats considered: ambient speech triggering actions (mitigated by PTT, local-intent strictness, no voice approvals); prompt injection via agent output into TTS (sanitiser, no command execution from output); misrecognised destructive command (Claude's own permission gates + optional confirm-before-send); audible disclosure in office (summaries only, no secrets/commands read aloud, headphone recommendation); supply chain (pinned versions, hashes, licence inventory); cloud fallback (no cloud engines implemented at all — fallback is `say`).
+**New risk from D2 (continuous listening):** colleagues' speech and private conversations are transcribed locally into the draft.
 
-The tool opens **no listening sockets**. IPC with worker processes uses pipes. (If the raw-CLI contingency is used, the permission MCP server is a stdio child of the CLI.)
+| Mitigation | Detail |
+|---|---|
+| Local only | Nothing leaves the Mac without the commit phrase |
+| Draft lifetime | Shown only briefly, never persisted |
+| Visible state | LISTENING is shown at all times; mute is one key |
+| Recommended habit | Mute during meetings and calls |
+
+**Residual risk:** a nearby person saying "...send it" while an unrelated draft is pending.
+
+| Mitigation | Detail |
+|---|---|
+| Draft timeout | Short |
+| Low-confidence confirm | Ask before sending when STT is unsure |
+| Optional strict mode | Every commit needs Enter |
+| Permission gates | Claude's own permission gates still apply to any sensitive action |
+
+Other threats are as in rev 1: prompt injection via agent output (sanitiser, no execution from output), audible disclosure (summaries only, headphones), supply chain (pins, hashes, licence audit), cloud fallback (none implemented).
 
 ---
 
-## 7. Dependency inventory (proposed; all subject to approval)
+## 7. Dependency inventory (proposed; GPL-free; subject to G1/G2)
 
-| Component | Package / artefact | Licence | Size | Notes |
-|---|---|---|---|---|
-| Runtime | Python 3.11/3.12 via `uv` (or existing approved Python) | PSF | — | `uv` optional |
-| Agent | `claude-agent-sdk` (Python) | MIT **[?]** confirm | small (+ bundled CLI, unused via `cli_path`) | Policy check (Q1) |
-| STT | `parakeet-mlx`, `mlx` | Apache-2.0 / MIT | ~0.6B params, ~1.2 GB | Weights CC-BY-4.0 (attribution) |
-| STT alt | `mlx-whisper` + `whisper-large-v3-turbo` MLX weights | MIT | ~1.6 GB | needs `ffmpeg` (Homebrew, LGPL/GPL build) — or decode in-process from PCM to avoid ffmpeg |
-| VAD | Silero VAD ONNX + `onnxruntime` | MIT | ~2 MB + ~30 MB | |
-| TTS | `kokoro-onnx`, Kokoro-82M ONNX, voices | MIT / Apache-2.0 | ~300 MB (80 MB quantised) | `espeakng-loader` bundles **espeak-ng GPL-3.0** (Q3) |
-| TTS alt | Pocket TTS / Qwen3-TTS via `mlx-audio` | MIT / Apache-2.0 | 0.1–1 GB | Bake-off only |
-| Audio | `sounddevice` (+ bundled PortAudio), `numpy` | MIT / BSD | small | |
-| UI | `textual` | MIT | small | |
-| Native (Phase 4, optional) | Swift helper using AVFoundation/Speech | system | — | Needs Xcode CLT + signing policy (Q-later) |
-
-Total disk ≈ 2–4 GB with both STT candidates; RAM resident ≈ 2–3 GB **[A]** (to be measured).
+| Component | Package / artefact | Licence | Notes |
+|---|---|---|---|
+| Runtime | Python 3.12 via `uv` (or existing approved Python) | PSF / MIT-Apache | 3.12 for misaki compatibility |
+| Agent | **Installed `claude` CLI (existing)** | — | No new package |
+| MCP permission server | `mcp` Python SDK | MIT | stdio only |
+| STT | `parakeet-mlx`, `mlx` | Apache-2.0 / MIT | weights CC-BY-4.0 (attribution) |
+| STT alt | `mlx-whisper`, Whisper large-v3-turbo MLX | MIT | PCM in, no ffmpeg **[?]** verify |
+| VAD | Silero VAD ONNX, `onnxruntime` | MIT | |
+| TTS candidates | `mlx-audio` (Qwen3-TTS, Marvis, Kokoro); `pocket-tts`; `kokoro` (no-deps) + `misaki` (no extras) + `spacy`, `num2words` | MIT / Apache-2.0 / CC-BY voices | PyTorch needed for Pocket TTS and official Kokoro |
+| Audio | `sounddevice` (bundles PortAudio), `numpy` | MIT / BSD | |
+| UI | `textual` | MIT | |
+| Licence audit | `pip-licenses` (dev only) | MIT | CI gate: fail on GPL/AGPL; LGPL flagged for review |
 
 ---
 
 ## 8. Architecture Decision Records
 
-**ADR-001 — Drive a headless, voice-owned Claude Code session; do not attach to a live terminal.**
-*Context:* attaching to a running foreground TUI is unsupported; concurrent use corrupts transcripts; Channels/Remote Control are research-preview, cloud-relayed or enterprise-gated. *Decision:* the voice app owns its session via the Agent SDK; sequential hand-off by session id with warnings. *Consequences:* clean event stream, real cancel and permission hooks; the user cannot simultaneously type in a separate TUI on the same session (they use the voice app's text box instead).
+**ADR-001: Drive a headless, voice-owned Claude Code session; do not attach to a live terminal.** Unchanged. Attaching to a foreground TUI is not supported, and concurrent use corrupts transcripts. Channels and Remote Control are gated or relayed through the cloud.
 
-**ADR-002 — Agent SDK (Python) with `cli_path` → installed CLI; raw stream-json adapter as contingency.**
-*Context:* SDK bundles its own CLI by default; corporate requirement to preserve installed CLI, auth and policy. *Decision:* always set `cli_path` to the discovered `claude` binary; load user/project/managed settings normally. *Consequences:* version coupling between SDK and CLI must be tested; if the SDK is disallowed (e.g. subscription-auth policy), switch to the raw adapter behind the same interface.
+**ADR-002 (rev 2): Use the installed `claude` CLI in stream-json mode; no Agent SDK.**
+*Context:* D1. Auth is a `setup-token` OAuth token tied to the corporate subscription. The Agent SDK bundles its own CLI, and its terms restrict claude.ai-login use without approval.
+*Decision:* spawn the discovered `claude` binary as a long-lived child process. Use stream-json in and out. Permissions go through `--permission-prompt-tool` with a stdio MCP server; cancellation is SIGINT; continuity uses `--session-id` / `--resume`. The environment is passed through unchanged.
+*Consequences:* no new auth surface, and the corporate CLI version and policy apply. The stream-json event shapes are an evolving interface, so contract tests run against recorded fixtures and the app checks a supported CLI version range at start-up. The SDK stays an option if the company approves it.
 
-**ADR-003 — Half-duplex push-to-talk for Phases 1–3.**
-*Decision:* mic opens only during PTT; playback is silenced while PTT is held. *Consequences:* F09 satisfied structurally, no AEC dependency; barge-in deferred to Phase 4.
+**ADR-003 (rev 2): Continuous local listening with a spoken commit phrase ("send it"); app starts muted.**
+*Context:* D2/D3. The user rejected a push-to-talk hotkey, which would also have needed Input Monitoring permission.
+*Decision:* VAD segmentation, a visible draft, commit on the phrase, a local-control fast path, one-key mute.
+*Consequences:* no special macOS permissions beyond the microphone. The privacy trade-off is in §6. Phase 1 must measure commit-phrase false accepts and false rejects.
 
-**ADR-004 — STT and TTS selected by on-device bake-off, not by brief or leaderboard.**
-*Decision:* Phase 1 benchmarks Parakeet TDT v2 vs Whisper turbo (and Apple SpeechTranscriber if available), and Kokoro vs Pocket TTS vs Qwen3-TTS vs `say`, on the user's voice and technical corpus. *Consequences:* one extra week up front; decisions backed by measured WER/latency/subjective MOS.
+**ADR-004: STT and TTS chosen by on-device bake-off.** Unchanged, except the TTS field is GPL-free (§5.7).
 
-**ADR-005 — Python asyncio orchestrator with engines in worker processes.**
-*Context:* MLX/ONNX inference is CPU/GPU-bound and can stall the loop. *Decision:* each engine in its own process; bounded queues; cancellable streams. *Consequences:* slight IPC overhead (~ms); robustness and independent cancellation.
+**ADR-005: Engines in worker processes; bounded queues.** Unchanged.
 
-**ADR-006 — Permission approval by keyboard only; voice may only notify.**
-*Decision:* no voice approvals in MVP. *Consequences:* satisfies F08's "appropriately authenticated" bar (physical presence at the unlocked, focused terminal). Revisit only with a stronger second factor.
+**ADR-006: Permission approval by keyboard only; voice only notifies.** Unchanged (D7).
 
-**ADR-007 — Curated narration with a spoken-summary convention.**
-*Decision:* local acks + rate-limited milestones + `<spoken_summary>` from Claude, sanitised. *Consequences:* small appended system prompt; tolerant fallback if absent.
+**ADR-007: Curated narration with a spoken-summary convention.** Unchanged. Summaries must not contain the commit phrase.
 
-**ADR-008 — Local-only engines; the only fallback is macOS `say`.**
-*Decision:* no cloud STT/TTS code paths exist. `HF_HUB_OFFLINE=1` at runtime. *Consequences:* if a model is missing the app tells the user how to install it; never silently degrades to cloud.
+**ADR-008: Local-only engines; the only fallback is macOS `say`.** Unchanged.
 
-**ADR-009 — Terminal UI (Textual) first; menu-bar app deferred.**
-*Decision:* TUI provides transcript, status, approvals, text fallback, in-focus PTT key without extra macOS permissions. *Consequences:* PTT requires terminal focus unless a global hotkey (Input Monitoring permission) is approved (Q2).
+**ADR-009: Terminal UI (Textual) first.** Without push-to-talk, keyboard focus is only needed for mute, approvals and draft editing.
+
+**ADR-010 (new): No GPL code in the dependency tree.** D6. Enforced with a `pip-licenses` audit in Phase 1 and in every dependency change. Kokoro is allowed only in its GPL-free configuration.
+
+**ADR-011 (new): Headphones-first audio profile with built-in mic.** D5. Full duplex and barge-in are allowed on headphones. Speaker and speakerphone profiles fall back to "controls only during playback" until they pass the echo test.
 
 ---
 
-## 9. Known blockers and open questions
+## 9. Open items
 
-| # | Question / blocker | Impact | Resolution path |
-|---|---|---|---|
-| Q1 | Claude Code auth mode & SDK policy (subscription vs API/Bedrock/Vertex) | Agent SDK vs raw adapter | Discovery script + user/corporate confirmation |
-| Q2 | Activation: in-terminal key vs global hotkey (needs Input Monitoring; MDM?) | UX | User decision |
-| Q3 | Approval of PyPI packages, HF model downloads, GPL espeak-ng | Feasibility of B; TTS choice | User / corporate policy |
-| Q4 | Audio setting: headphones vs open office speakers vs speakerphone | Echo strategy, privacy | User decision |
-| Q5 | macOS version, RAM | Apple STT option, concurrency budget | Discovery script |
-| Q6 | Approval UX: keyboard-only acceptable? | F08 | User decision (proposed: yes) |
-| B1 | No Mac attached to this research session — nothing on the target machine verified | All | Run discovery script |
-| B2 | mlx-audio Kokoro NaN bug on M3 Max | TTS runtime | Use kokoro-onnx; re-test |
+| # | Item | Resolution path |
+|---|---|---|
+| O1 | Run discovery script: macOS version, RAM, Python, CLI version, managed-settings keys, audio devices | User runs `voice/discovery/mac-discovery.sh` |
+| O2 | Beats model / connection (Bluetooth assumed) | User confirms |
+| O3 | `--permission-prompt-tool` input schema; SIGINT behaviour on long-lived stream-json process | Phase 2 spike (day 1) |
+| O4 | Commit-phrase false accept/reject rates with the chosen STT | Phase 1 bench |
+| O5 | Kokoro out-of-vocabulary handling without espeak is good enough with lexicon | Phase 1 TTS bake-off |
+| O6 | Speakerphone hardware-mute visibility (HID telephony) | Deferred until a device is in use |
