@@ -124,25 +124,40 @@ CI (optional, later): unit + contract tests only (no audio, no models, no Claude
 
 ## Installation (proposed, after approvals)
 
+> **Not runnable yet.** These commands describe the intended install once Phase 1 code exists; `pyproject.toml`, `scripts/fetch-models.sh` and the `claude-voice` command have not been written. Running them today fails with "file not found".
+
 ```bash
-# from repo root, user-level only, no sudo
+# Prerequisite: uv (user-level install, no sudo) - only after approval G1
+brew install uv
+
+# From the repository root, after Phase 1 is delivered
 cd voice
-uv venv --python 3.12 && uv sync --frozen         # pinned lockfile
-./scripts/fetch-models.sh                           # one-time, after G2
-export HF_HUB_OFFLINE=1
-uv run claude-voice doctor                          # mic permission, devices, models, CLI path/version, `claude` auth works (no secrets printed)
-uv run pip-licenses --fail-on 'GPL;AGPL'           # licence gate
-uv run claude-voice bench                           # Phase 1
-uv run claude-voice --project ~/src/payment-service # Phase 2+
+uv sync --python 3.12 --frozen                       # creates voice/.venv from the pinned lockfile
+./scripts/fetch-models.sh                            # one-time model download, after approval G2
+export HF_HUB_OFFLINE=1                              # never contact Hugging Face at runtime
+uv run claude-voice doctor                           # mic permission, devices, models, CLI path/version, auth works (no secrets printed)
+uv run --with pip-licenses pip-licenses --fail-on 'GPL;AGPL'   # licence gate
+uv run claude-voice bench                            # Phase 1
+uv run claude-voice --project ~/src/payment-service  # Phase 2+
 ```
 
 ## Rollback / removal
 
+Runnable at any time. Each command is a no-op if the path does not exist.
+
 ```bash
+# From the repository root
 rm -rf voice/.venv
-rm -rf "~/Library/Application Support/claude-voice"   # models
-rm -rf ~/.config/claude-voice ~/Library/Logs/claude-voice
-# Optional: revoke microphone permission for the terminal app in System Settings → Privacy & Security → Microphone
+
+# Models, config, logs
+rm -rf "$HOME/Library/Application Support/claude-voice"
+rm -rf "$HOME/.config/claude-voice" "$HOME/Library/Logs/claude-voice"
+
+# Optional: remove uv if it was installed only for this
+brew uninstall uv
+
+# Optional: revoke microphone access for your terminal app (resets the prompt for that app)
+#   System Settings -> Privacy & Security -> Microphone -> toggle off Terminal / iTerm
 ```
 
 No system settings, launch agents, shell profiles or Claude Code settings are modified. Claude session transcripts created by the tool live in the standard `~/.claude/projects` location and follow existing retention.

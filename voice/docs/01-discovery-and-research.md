@@ -28,9 +28,27 @@ This discovery ran in a cloud Linux container, **not on the target Mac**. No Mac
 
 `voice/discovery/mac-discovery.sh` performs **read-only** checks (OS, hardware, toolchains, Claude CLI version/flags, existence and *top-level key names* of Claude settings files, auth-mode environment variable *names only*, audio devices, installed voices, HEAD reachability of model/package hosts). It installs nothing, downloads nothing, prints no secret values. Review output before sharing.
 
+Paste into Terminal on the Mac. No repository checkout, sudo, Python or developer tools are needed; it uses only the stock macOS bash and tools.
+
 ```bash
-bash voice/discovery/mac-discovery.sh > discovery-report.txt 2>&1
+# 1. Download the script into a new folder (it is not executed yet)
+mkdir -p ~/claude-voice-discovery && cd ~/claude-voice-discovery
+curl -fsSL -o mac-discovery.sh \
+  https://raw.githubusercontent.com/FreeSideNomad/agentic-ai/claude/voice-spec-architecture-jo2b3r/voice/discovery/mac-discovery.sh
+
+# 2. Read it before running (press q to quit)
+less mac-discovery.sh
+
+# 3. Run it: writes discovery-report.txt in this folder
+bash mac-discovery.sh
+
+# 4. Review the report before sharing it
+open -e discovery-report.txt
 ```
+
+If you already have the repository checked out: `bash voice/discovery/mac-discovery.sh` (or `bash voice/discovery/mac-discovery.sh -` to print to the terminal instead of a file).
+
+To remove afterwards: `rm -rf ~/claude-voice-discovery`
 
 ---
 
